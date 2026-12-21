@@ -1,4 +1,4 @@
-# Controls (milestone 4)
+# Controls (milestone 5)
 
 Pollen has five tracks: kick, snare, hi-hat, percussion and bass. At power-up
 a demo pattern is loaded and the sequencer is stopped.
@@ -40,9 +40,11 @@ itself.
 | 5 | Bass filter cutoff |
 | 6 | Bass filter resonance |
 | 7 | Swing, from straight to 75% (0.66 is a triplet feel) |
-| 8 | Tempo, 60-200 BPM |
+| 8 | Tempo, 60-200 BPM (internal clock only) |
 
 Line in passes straight through to the outputs, mixed with Pollen.
+
+For MIDI, gate and CV jacks, see [sync.md](sync.md).
 
 ## LEDs
 
@@ -56,8 +58,8 @@ Line in passes straight through to the outputs, mixed with Pollen.
 
 ## Serial monitor
 
-Once a second the firmware prints average and peak CPU load, the tempo and
-the swing over the kit's USB port.
+Once a second the firmware prints average and peak CPU load, the tempo,
+the swing and the clock source over the kit's USB port.
 
 ## Output
 

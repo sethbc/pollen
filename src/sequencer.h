@@ -6,9 +6,15 @@ namespace pollen
 {
 /** 16-step sequencer clock and pattern for kNumTracks tracks.
  *
- *  Tick() is called once per audio sample. It counts samples with a phase
- *  accumulator, so step timing is sample-accurate and tempo changes take
- *  effect smoothly. A step is a 16th note: four steps per beat.
+ *  Tick() is called once per audio sample. With the internal clock it counts
+ *  samples with a phase accumulator, so step timing is sample-accurate and
+ *  tempo changes take effect smoothly. A step is a 16th note: four steps per
+ *  beat.
+ *
+ *  With an external clock, ExternalPulse() is called for each incoming pulse
+ *  and Tick() plays the steps those pulses complete. MIDI clock is 24 pulses
+ *  per quarter note (6 per step) and keeps swing. Gate clock is one pulse per
+ *  step and plays straight.
  *
  *  This class has no hardware dependencies so it can be unit tested on the
  *  host (see tests/sequencer_test.cpp).
@@ -22,6 +28,15 @@ class Sequencer
     static constexpr float kMaxBpm   = 300.f;
     static constexpr float kMaxSwing = 0.75f;
     static constexpr int   kMaxNote  = 24; // semitones above the bass root
+
+    static constexpr int kMidiPulsesPerStep = 6;
+
+    enum class ClockSource
+    {
+        kInternal,
+        kMidi,
+        kGate,
+    };
 
     /** One step of one track. */
     struct Step
@@ -43,6 +58,80 @@ class Sequencer
                 s = Step{false, false, 0};
         swing_ = 0.5f;
         SetTempo(120.f);
+        source_        = ClockSource::kInternal;
+        waiting_first_ = false;
+        pulse_count_   = 0;
+        pending_steps_ = 0;
+        ext_step_      = 0;
+        clock_phase_   = 0.f;
+        clock_pulses_  = 0;
+    }
+
+    /** Chooses where steps come from. Switching resets the pulse count. */
+    void SetClockSource(ClockSource source)
+    {
+        if(source == source_)
+            return;
+        source_        = source;
+        pulse_count_   = 0;
+        pending_steps_ = 0;
+        if(running_ && source_ != ClockSource::kInternal && current_ < 0)
+            waiting_first_ = true;
+    }
+
+    ClockSource GetClockSource() const { return source_; }
+
+    /** One pulse from the external clock source. Pulses are ignored while
+     *  stopped or on the internal clock. After Start() or Reset() the first
+     *  pulse plays step 1.
+     */
+    void ExternalPulse()
+    {
+        if(!running_ || source_ == ClockSource::kInternal)
+            return;
+        if(waiting_first_)
+        {
+            waiting_first_ = false;
+            pulse_count_   = 0;
+            ext_step_      = 0;
+            pending_       = true;
+            return;
+        }
+        if(++pulse_count_ >= PulsesForStep(ext_step_))
+        {
+            pulse_count_ = 0;
+            ext_step_    = (ext_step_ + 1) % kNumSteps;
+            pending_steps_++;
+        }
+    }
+
+    /** Makes the next step played step 1, without stopping. */
+    void Reset()
+    {
+        if(!running_)
+            return;
+        if(source_ == ClockSource::kInternal)
+        {
+            pending_     = true;
+            phase_       = 0.f;
+            clock_phase_ = 0.f;
+        }
+        else
+        {
+            waiting_first_ = true;
+            pending_steps_ = 0;
+        }
+    }
+
+    /** Returns and clears the number of 24 PPQN MIDI clock pulses the
+     *  internal clock has produced. Internal clock only: these pulses are not
+     *  swung, so other gear follows the straight tempo.
+     */
+    int TakeClockPulses()
+    {
+        const int n   = clock_pulses_;
+        clock_pulses_ = 0;
+        return n;
     }
 
     /** Sets the tempo in beats per minute, clamped to kMinBpm..kMaxBpm. */
@@ -74,21 +163,30 @@ class Sequencer
 
     float Swing() const { return swing_; }
 
-    /** Starts playback from step 1. The next Tick() fires step 1. */
+    /** Starts playback from step 1. On the internal clock the next Tick()
+     *  fires step 1; on an external clock the next pulse does.
+     */
     void Start()
     {
-        running_ = true;
-        pending_ = true;
-        phase_   = 0.f;
-        current_ = -1;
+        running_       = true;
+        phase_         = 0.f;
+        clock_phase_   = 0.f;
+        current_       = -1;
+        pending_steps_ = 0;
+        pulse_count_   = 0;
+        const bool internal = source_ == ClockSource::kInternal;
+        pending_            = internal;
+        waiting_first_      = !internal;
     }
 
     /** Stops playback. CurrentStep() returns -1 while stopped. */
     void Stop()
     {
-        running_ = false;
-        pending_ = false;
-        current_ = -1;
+        running_       = false;
+        pending_       = false;
+        waiting_first_ = false;
+        pending_steps_ = 0;
+        current_       = -1;
     }
 
     void TogglePlay() { running_ ? Stop() : Start(); }
@@ -170,7 +268,25 @@ class Sequencer
         {
             pending_ = false;
             current_ = 0;
+            ext_step_ = 0;
+            if(source_ == ClockSource::kInternal)
+                clock_pulses_++;
             return true;
+        }
+        if(source_ != ClockSource::kInternal)
+        {
+            if(pending_steps_ == 0)
+                return false;
+            pending_steps_--;
+            current_ = (current_ + 1) % kNumSteps;
+            return true;
+        }
+        // Straight 24 PPQN clock for MIDI out: 6 pulses per unswung step
+        clock_phase_ += phase_inc_ * kMidiPulsesPerStep;
+        if(clock_phase_ >= 1.f)
+        {
+            clock_phase_ -= 1.f;
+            clock_pulses_++;
         }
         // Swing stretches even steps and shrinks odd ones, keeping each pair
         // of steps the same total length.
@@ -187,6 +303,20 @@ class Sequencer
     }
 
   private:
+    /** External pulses that make up a step: MIDI keeps swing by splitting
+     *  each 12-pulse pair of steps unevenly; gate is one pulse per step.
+     */
+    int PulsesForStep(int step) const
+    {
+        if(source_ == ClockSource::kGate)
+            return 1;
+        const int pair = 2 * kMidiPulsesPerStep;
+        int       even = static_cast<int>(pair * swing_ + 0.5f);
+        if(even >= pair)
+            even = pair - 1;
+        return (step % 2 == 0) ? even : pair - even;
+    }
+
     static bool Valid(int track, int idx)
     {
         return track >= 0 && track < kNumTracks && idx >= 0 && idx < kNumSteps;
@@ -197,6 +327,14 @@ class Sequencer
     float phase_       = 0.f;
     float phase_inc_   = 0.f;
     float swing_       = 0.5f;
+    float clock_phase_ = 0.f;
+    int   clock_pulses_ = 0;
+
+    ClockSource source_        = ClockSource::kInternal;
+    bool        waiting_first_ = false;
+    int         pulse_count_   = 0;
+    int         pending_steps_ = 0;
+    int         ext_step_      = 0;
     // Written from the audio callback, read from the LED callback. Single
     // aligned stores are atomic on the Cortex-M7, so a torn read can only
     // show a step one frame late. Steps are edited only from the audio

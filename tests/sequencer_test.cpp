@@ -160,8 +160,110 @@ static void TestAccentAndNotes()
     CHECK(s.StepNote(4, 7) == 0);
 }
 
+static void TestMidiClock()
+{
+    Sequencer s;
+    s.Init(48000.f);
+    s.SetClockSource(Sequencer::ClockSource::kMidi);
+    s.Start();
+    CHECK(!s.Tick()); // nothing until the first clock pulse
+    s.ExternalPulse(); // first pulse plays step 1
+    CHECK(s.Tick());
+    CHECK(s.CurrentStep() == 0);
+    for(int i = 0; i < 5; i++)
+        s.ExternalPulse();
+    CHECK(!s.Tick()); // 5 pulses are not a step yet
+    s.ExternalPulse();
+    CHECK(s.Tick());
+    CHECK(s.CurrentStep() == 1);
+    CHECK(!s.Tick());
+}
+
+static void TestMidiClockSwing()
+{
+    // Swing 0.66 splits each 12-pulse pair into 8 + 4
+    Sequencer s;
+    s.Init(48000.f);
+    s.SetSwing(0.66f);
+    s.SetClockSource(Sequencer::ClockSource::kMidi);
+    s.Start();
+    s.ExternalPulse();
+    s.Tick(); // step 1
+    int pulses = 0;
+    do
+    {
+        s.ExternalPulse();
+        pulses++;
+    } while(!s.Tick());
+    CHECK(pulses == 8);
+    pulses = 0;
+    do
+    {
+        s.ExternalPulse();
+        pulses++;
+    } while(!s.Tick());
+    CHECK(pulses == 4);
+}
+
+static void TestGateClockAndReset()
+{
+    Sequencer s;
+    s.Init(48000.f);
+    s.SetClockSource(Sequencer::ClockSource::kGate);
+    s.Start();
+    for(int i = 0; i < 6; i++)
+    {
+        s.ExternalPulse();
+        CHECK(s.Tick());
+        CHECK(s.CurrentStep() == i);
+    }
+    s.Reset();
+    s.ExternalPulse();
+    CHECK(s.Tick());
+    CHECK(s.CurrentStep() == 0);
+}
+
+static void TestPulsesIgnoredWhenStoppedOrInternal()
+{
+    Sequencer s;
+    s.Init(48000.f);
+    s.SetClockSource(Sequencer::ClockSource::kGate);
+    s.ExternalPulse(); // stopped
+    CHECK(!s.Tick());
+    s.SetClockSource(Sequencer::ClockSource::kInternal);
+    s.Start();
+    CHECK(s.Tick()); // internal start
+    s.ExternalPulse(); // ignored on the internal clock
+    CHECK(!s.Tick());
+}
+
+static void TestInternalClockOut()
+{
+    // 24 PPQN: 96 pulses per 16-step bar, whatever the swing
+    Sequencer s;
+    s.Init(48000.f);
+    s.SetTempo(133.f);
+    s.SetSwing(0.7f);
+    s.Start();
+    int steps  = 0;
+    int pulses = 0;
+    while(true)
+    {
+        const bool step = s.Tick();
+        if(step && ++steps == 17) // back to step 1 of the next bar
+            break;
+        pulses += s.TakeClockPulses();
+    }
+    CHECK(std::abs(pulses - 96) <= 1);
+}
+
 int main()
 {
+    TestMidiClock();
+    TestMidiClockSwing();
+    TestGateClockAndReset();
+    TestPulsesIgnoredWhenStoppedOrInternal();
+    TestInternalClockOut();
     TestSwing();
     TestSwingClamp();
     TestAccentAndNotes();

@@ -136,6 +136,20 @@ class Voices
         return params_[track][param];
     }
 
+    /** Transposes the bass, in semitones (from CV in 2). */
+    void SetBassTranspose(int semitones) { bass_transpose_ = semitones; }
+
+    /** The MIDI note the bass plays for a step note (0-24 above the root). */
+    int BassMidiNote(int step_note) const
+    {
+        int n = static_cast<int>(bass_root_) + step_note + bass_transpose_;
+        if(n < 0)
+            n = 0;
+        if(n > 127)
+            n = 127;
+        return n;
+    }
+
     /** Bass filter cutoff and resonance, both 0-1. */
     void SetBassFilter(float cutoff, float resonance)
     {
@@ -206,7 +220,7 @@ class Voices
     {
         if(trigger)
         {
-            bass_osc_.SetFreq(daisysp::mtof(bass_root_ + bass_note_));
+            bass_osc_.SetFreq(daisysp::mtof(BassMidiNote(bass_note_)));
             bass_env_.SetMax(bass_accent_ ? 1.f : 0.7f);
             bass_env_.Trigger();
         }
@@ -233,6 +247,7 @@ class Voices
     bool  triggers_[kNumTracks]                = {};
     float bass_root_                           = 36.f;
     int   bass_note_                           = 0;
+    int   bass_transpose_                      = 0;
     bool  bass_accent_                         = false;
     float bass_env_amount_                     = 0.5f;
     float bass_cutoff_                         = 400.f;
