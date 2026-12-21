@@ -4,7 +4,7 @@
 
 namespace pollen
 {
-/** 16-step sequencer clock and pattern for one track.
+/** 16-step sequencer clock and pattern for kNumTracks tracks.
  *
  *  Tick() is called once per audio sample. It counts samples with a phase
  *  accumulator, so step timing is sample-accurate and tempo changes take
@@ -16,7 +16,8 @@ namespace pollen
 class Sequencer
 {
   public:
-    static constexpr int   kNumSteps = 16;
+    static constexpr int   kNumSteps  = 16;
+    static constexpr int   kNumTracks = 5;
     static constexpr float kMinBpm   = 30.f;
     static constexpr float kMaxBpm   = 300.f;
 
@@ -27,8 +28,9 @@ class Sequencer
         pending_     = false;
         current_     = -1;
         phase_       = 0.f;
-        for(auto &s : steps_)
-            s = false;
+        for(auto &track : steps_)
+            for(auto &s : track)
+                s = false;
         SetTempo(120.f);
     }
 
@@ -70,21 +72,21 @@ class Sequencer
     /** The step that is playing (0..15), or -1 when stopped. */
     int CurrentStep() const { return current_; }
 
-    void ToggleStep(int idx)
+    void ToggleStep(int track, int idx)
     {
-        if(idx >= 0 && idx < kNumSteps)
-            steps_[idx] = !steps_[idx];
+        if(Valid(track, idx))
+            steps_[track][idx] = !steps_[track][idx];
     }
 
-    void SetStep(int idx, bool on)
+    void SetStep(int track, int idx, bool on)
     {
-        if(idx >= 0 && idx < kNumSteps)
-            steps_[idx] = on;
+        if(Valid(track, idx))
+            steps_[track][idx] = on;
     }
 
-    bool StepOn(int idx) const
+    bool StepOn(int track, int idx) const
     {
-        return idx >= 0 && idx < kNumSteps && steps_[idx];
+        return Valid(track, idx) && steps_[track][idx];
     }
 
     /** Advances the clock by one sample.
@@ -113,6 +115,11 @@ class Sequencer
     }
 
   private:
+    static bool Valid(int track, int idx)
+    {
+        return track >= 0 && track < kNumTracks && idx >= 0 && idx < kNumSteps;
+    }
+
     float sample_rate_ = 48000.f;
     float bpm_         = 120.f;
     float phase_       = 0.f;
@@ -123,7 +130,7 @@ class Sequencer
     volatile int  current_ = -1;
     volatile bool running_ = false;
     bool          pending_ = false;
-    volatile bool steps_[kNumSteps] = {};
+    volatile bool steps_[kNumTracks][kNumSteps] = {};
 };
 
 } // namespace pollen

@@ -1,25 +1,45 @@
-# Controls (milestone 2)
+# Controls (milestone 3)
 
-Milestone 2 has one track, the kick. At power-up the pattern is four on the
-floor (steps 1, 5, 9 and 13) and the sequencer is stopped.
+Pollen has five tracks: kick, snare, hi-hat, percussion and bass. At power-up
+a demo pattern is loaded and the sequencer is stopped.
 
-| Control | What it does |
+## Modes
+
+| SW18 | Mode | Buttons |
+| --- | --- | --- |
+| Up | **Step mode** | Buttons 1-16 turn steps of the selected track on and off |
+| Center or down | **Track mode** | 1-5 select a track, 9-13 mute a track, 16 is play/stop |
+
+## Pots
+
+Pots 1-4 control the selected track. After you change track, a pot only
+takes over once you turn it, so switching tracks never changes a sound by
+itself.
+
+| Track | Pot 1 | Pot 2 | Pot 3 | Pot 4 |
+| --- | --- | --- | --- | --- |
+| 1 Kick | Tune (30-90 Hz) | Decay | Tone | Level |
+| 2 Snare | Tune (100-400 Hz) | Decay | Snappy | Level |
+| 3 Hi-hat | Tune (2-8 kHz) | Decay | Tone | Level |
+| 4 Percussion | Pitch (100-1600 Hz) | Decay | Brightness | Level |
+| 5 Bass | Note (C1-C3) | Decay | Filter envelope amount | Level |
+
+| Pot | Always controls |
 | --- | --- |
-| SW18 up | **Step mode.** Buttons 1-16 turn steps on and off. |
-| SW18 center or down | **Track mode.** Button 9 mutes the kick, button 16 is play/stop. |
-| Pot 1 | Kick tune, 30-90 Hz |
-| Pot 2 | Kick decay |
-| Pot 3 | Kick tone |
-| Pot 4 | Kick level |
-| Pot 8 | Tempo, 60-200 BPM |
-| Line in | Passes straight through to the outputs, mixed with the kick |
+| 5 | Bass filter cutoff |
+| 6 | Bass filter resonance |
+| 7 | Unused (swing in milestone 4) |
+| 8 | Tempo, 60-200 BPM |
+
+Line in passes straight through to the outputs, mixed with Pollen.
 
 ## LEDs
 
-- **Step mode:** a dim LED is a step that's on. The bright LED is the
-  playhead. Over an empty step the playhead shows faintly.
-- **Track mode:** LED 1 shows the selected track (the kick). LED 9 is lit
-  while the kick is muted. LED 16 is lit while playing.
+- **Step mode:** dim LEDs are the selected track's steps. The bright LED is
+  the playhead. Over an empty step the playhead shows faintly.
+- **Track mode:** LEDs 1-5 show the tracks, with the selected one bright and
+  muted ones off. LEDs 9-13 are lit for muted tracks. LED 16 is lit while
+  playing.
 - **Seed LED:** flashes on each beat while playing.
 
 ## Serial monitor
@@ -35,3 +55,5 @@ on the kit:
 - Which physical pot is pot 1 and which is pot 8.
 - That "up" on SW18 is the position the driver reports as `POS_UP`.
 - That button N lines up with LED N.
+- CPU load with all five voices. If peak load is over about 70%, tell me and
+  I'll trim the bass filter.

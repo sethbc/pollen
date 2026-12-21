@@ -33,10 +33,13 @@ libs:
 # Host unit tests for the hardware-independent code
 HOST_CXX ?= g++
 .PHONY: test
+HOST_TESTS = sequencer_test pot_takeover_test
 test:
 	mkdir -p build/test
-	$(HOST_CXX) -std=c++17 -Wall -Wextra -Werror -o build/test/sequencer_test tests/sequencer_test.cpp
-	./build/test/sequencer_test
+	set -e; for t in $(HOST_TESTS); do \
+		$(HOST_CXX) -std=c++17 -Wall -Wextra -Werror -o build/test/$$t tests/$$t.cpp; \
+		./build/test/$$t; \
+	done
 
 # The bring-up firmware from milestone 1 (hardware test program)
 .PHONY: bringup

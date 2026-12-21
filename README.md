@@ -8,7 +8,8 @@ submodules under `lib/`.
 
 ## Status
 
-Milestone 2: one kick track with 16 steps, a tempo pot and play/stop. See
+Milestone 3: five tracks (kick, snare, hi-hat, percussion, bass) with track
+select, mute and per-track pots. See
 [docs/controls.md](docs/controls.md) for how to play it.
 
 The hardware test firmware from milestone 1 lives in `tools/bringup`. See
