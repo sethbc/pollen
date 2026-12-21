@@ -36,19 +36,19 @@ class Voices
     void Init(float sample_rate)
     {
         kick_.Init(sample_rate);
-        kick_.SetAccent(0.8f);
+        kick_.SetAccent(kAccentOff);
         kick_.SetAttackFmAmount(0.3f);
         kick_.SetSelfFmAmount(0.3f);
 
         snare_.Init(sample_rate);
-        snare_.SetAccent(0.8f);
+        snare_.SetAccent(kAccentOff);
 
         hat_.Init(sample_rate);
-        hat_.SetAccent(0.8f);
+        hat_.SetAccent(kAccentOff);
         hat_.SetNoisiness(0.5f);
 
         perc_.Init(sample_rate);
-        perc_.SetAccent(0.8f);
+        perc_.SetAccent(kAccentOff);
         perc_.SetStructure(0.4f);
 
         bass_osc_.Init(sample_rate);
@@ -143,11 +143,30 @@ class Voices
         bass_filter_.SetRes(resonance * 0.95f);
     }
 
-    /** Fires a track on the next Process() call. */
-    void Trigger(int track)
+    /** Fires a track on the next Process() call.
+     *  @param accent plays the hit louder and brighter
+     *  @param note semitones above the bass root (bass track only)
+     */
+    void Trigger(int track, bool accent = false, int note = 0)
     {
-        if(track >= 0 && track < kNumTracks)
-            triggers_[track] = true;
+        if(track < 0 || track >= kNumTracks)
+            return;
+        triggers_[track] = true;
+        float a          = kAccentOff;
+        if(accent)
+            a = kAccentOn;
+        switch(track)
+        {
+            case kTrackKick: kick_.SetAccent(a); break;
+            case kTrackSnare: snare_.SetAccent(a); break;
+            case kTrackHat: hat_.SetAccent(a); break;
+            case kTrackPerc: perc_.SetAccent(a); break;
+            case kTrackBass:
+                bass_note_   = note;
+                bass_accent_ = accent;
+                break;
+            default: break;
+        }
     }
 
     /** Renders one stereo sample. */
@@ -171,6 +190,9 @@ class Voices
     }
 
   private:
+    static constexpr float kAccentOn  = 1.f;
+    static constexpr float kAccentOff = 0.6f;
+
     static float Lerp(float a, float b, float t) { return a + (b - a) * t; }
 
     bool TakeTrigger(int track)
@@ -184,12 +206,15 @@ class Voices
     {
         if(trigger)
         {
-            bass_osc_.SetFreq(daisysp::mtof(bass_root_));
+            bass_osc_.SetFreq(daisysp::mtof(bass_root_ + bass_note_));
+            bass_env_.SetMax(bass_accent_ ? 1.f : 0.7f);
             bass_env_.Trigger();
         }
         const float env = bass_env_.Process();
-        // The envelope opens the filter by up to 4 octaves
-        float cutoff = bass_cutoff_ * powf(2.f, bass_env_amount_ * env * 4.f);
+        // The envelope opens the filter by up to 4 octaves, 5 on an accent
+        const float octaves = bass_accent_ ? 5.f : 4.f;
+        float cutoff
+            = bass_cutoff_ * powf(2.f, bass_env_amount_ * env * octaves);
         if(cutoff > 18000.f)
             cutoff = 18000.f;
         bass_filter_.SetFreq(cutoff);
@@ -207,6 +232,8 @@ class Voices
     float params_[kNumTracks][kNumTrackParams] = {};
     bool  triggers_[kNumTracks]                = {};
     float bass_root_                           = 36.f;
+    int   bass_note_                           = 0;
+    bool  bass_accent_                         = false;
     float bass_env_amount_                     = 0.5f;
     float bass_cutoff_                         = 400.f;
 };

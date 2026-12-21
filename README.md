@@ -8,8 +8,8 @@ submodules under `lib/`.
 
 ## Status
 
-Milestone 3: five tracks (kick, snare, hi-hat, percussion, bass) with track
-select, mute and per-track pots. See
+Milestone 4: five tracks (kick, snare, hi-hat, percussion, bass) with swing,
+accents, a bass note per step and an output limiter. See
 [docs/controls.md](docs/controls.md) for how to play it.
 
 The hardware test firmware from milestone 1 lives in `tools/bringup`. See

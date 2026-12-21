@@ -1,4 +1,4 @@
-# Controls (milestone 3)
+# Controls (milestone 4)
 
 Pollen has five tracks: kick, snare, hi-hat, percussion and bass. At power-up
 a demo pattern is loaded and the sequencer is stopped.
@@ -7,8 +7,19 @@ a demo pattern is loaded and the sequencer is stopped.
 
 | SW18 | Mode | Buttons |
 | --- | --- | --- |
-| Up | **Step mode** | Buttons 1-16 turn steps of the selected track on and off |
+| Up | **Step mode** | Buttons 1-16 edit the selected track's steps (see below) |
 | Center or down | **Track mode** | 1-5 select a track, 9-13 mute a track, 16 is play/stop |
+
+## Editing steps
+
+In step mode a step changes when you release its button.
+
+- **SW17 down:** a press turns the step on or off.
+- **SW17 up (accent entry):** a press toggles the step's accent. Accenting an
+  off step turns it on. Accented hits are louder and brighter.
+- **Bass notes:** on the bass track, hold a step and turn pot 1 to set its
+  note, from the root up two octaves. The step turns on and isn't toggled
+  when you let go. Pot 1 goes back to the bass root once you turn it again.
 
 ## Pots
 
@@ -28,15 +39,16 @@ itself.
 | --- | --- |
 | 5 | Bass filter cutoff |
 | 6 | Bass filter resonance |
-| 7 | Unused (swing in milestone 4) |
+| 7 | Swing, from straight to 75% (0.66 is a triplet feel) |
 | 8 | Tempo, 60-200 BPM |
 
 Line in passes straight through to the outputs, mixed with Pollen.
 
 ## LEDs
 
-- **Step mode:** dim LEDs are the selected track's steps. The bright LED is
-  the playhead. Over an empty step the playhead shows faintly.
+- **Step mode:** dim LEDs are the selected track's steps, and accented steps
+  are brighter. The brightest LED is the playhead. Over an empty step the
+  playhead shows faintly.
 - **Track mode:** LEDs 1-5 show the tracks, with the selected one bright and
   muted ones off. LEDs 9-13 are lit for muted tracks. LED 16 is lit while
   playing.
@@ -44,8 +56,12 @@ Line in passes straight through to the outputs, mixed with Pollen.
 
 ## Serial monitor
 
-Once a second the firmware prints average and peak CPU load and the tempo
-over the kit's USB port.
+Once a second the firmware prints average and peak CPU load, the tempo and
+the swing over the kit's USB port.
+
+## Output
+
+A limiter on each output channel keeps the mix from clipping.
 
 ## Untested assumptions
 
@@ -53,7 +69,8 @@ These come from the libDaisy driver, not from the hardware, and need checking
 on the kit:
 
 - Which physical pot is pot 1 and which is pot 8.
-- That "up" on SW18 is the position the driver reports as `POS_UP`.
+- That "up" on SW18 is the position the driver reports as `POS_UP`, and that
+  "up" on SW17 reads as pressed.
 - That button N lines up with LED N.
 - CPU load with all five voices. If peak load is over about 70%, tell me and
   I'll trim the bass filter.
