@@ -1,21 +1,10 @@
 // Host unit tests for pollen::Sequencer. Run with `make test`.
 #include "../src/sequencer.h"
 
+#include "check.h"
+
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
-
-static int failures = 0;
-
-#define CHECK(cond)                                                    \
-    do                                                                 \
-    {                                                                  \
-        if(!(cond))                                                    \
-        {                                                              \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-            failures++;                                                \
-        }                                                              \
-    } while(0)
 
 using pollen::Sequencer;
 
@@ -77,14 +66,18 @@ static void TestStepToggle()
 {
     Sequencer s;
     s.Init(48000.f);
-    CHECK(!s.StepOn(3));
-    s.ToggleStep(3);
-    CHECK(s.StepOn(3));
-    s.ToggleStep(3);
-    CHECK(!s.StepOn(3));
-    s.ToggleStep(16); // out of range is ignored
-    s.ToggleStep(-1);
-    CHECK(!s.StepOn(16));
+    CHECK(!s.StepOn(2, 3));
+    s.ToggleStep(2, 3);
+    CHECK(s.StepOn(2, 3));
+    CHECK(!s.StepOn(1, 3)); // tracks are independent
+    s.ToggleStep(2, 3);
+    CHECK(!s.StepOn(2, 3));
+    s.ToggleStep(0, 16); // out of range is ignored
+    s.ToggleStep(0, -1);
+    s.ToggleStep(5, 0);
+    s.ToggleStep(-1, 0);
+    CHECK(!s.StepOn(0, 16));
+    CHECK(!s.StepOn(5, 0));
 }
 
 static void TestTempoClamp()
@@ -122,7 +115,5 @@ int main()
     TestStepToggle();
     TestTempoClamp();
     TestStopAndRestart();
-    if(failures == 0)
-        std::printf("All sequencer tests passed\n");
-    return failures == 0 ? 0 : 1;
+    return Report("sequencer");
 }

@@ -1,55 +1,71 @@
 /** Pollen: 16-step groovebox for the Daisy Seed3 Desktop DevKit
  *
- *  Milestone 2: one kick track, 16 step buttons with a playhead LED, a tempo
- *  pot and play/stop.
- *
- *  Controls (see docs/controls.md):
- *  - SW18 up (step mode): buttons 1-16 toggle steps.
- *  - SW18 center or down (track mode): button 9 mutes the kick,
- *    button 16 is play/stop.
- *  - Pots 1-4: kick tune, decay, tone, level. Pot 8: tempo, 60-200 BPM.
+ *  Milestone 3: five tracks (kick, snare, hi-hat, percussion, bass), track
+ *  select and mute, and per-track pots. See docs/controls.md.
  *
  *  Execution contexts:
  *  - Audio callback (48 kHz, 48-sample blocks): reads controls, handles
- *    button presses, runs the sequencer clock, renders the kick.
+ *    button presses, runs the sequencer clock, renders the voices.
  *  - Low-priority callback (250 Hz): draws the LEDs.
  *  - Main loop: prints CPU load over USB serial once a second.
  */
 #include "daisy.h"
 #include "daisysp.h"
 #include "desktop_devkit.h"
+#include "pot_takeover.h"
 #include "sequencer.h"
+#include "voices.h"
 
 using namespace daisy;
 using namespace daisy::desktop_devkit;
+using pollen::kNumTrackParams;
+using pollen::kNumTracks;
+
+static_assert(pollen::Sequencer::kNumTracks == pollen::kNumTracks,
+              "sequencer and voices must agree on the track count");
 
 namespace
 {
-constexpr int kButtonMute     = 8;  // button 9
-constexpr int kButtonPlay     = 15; // button 16
-constexpr int kPotKickTune    = 0;
-constexpr int kPotKickDecay   = 1;
-constexpr int kPotKickTone    = 2;
-constexpr int kPotKickLevel   = 3;
-constexpr int kPotTempo       = 7;
-constexpr float kMinTempo     = 60.f;
-constexpr float kMaxTempo     = 200.f;
+// Track mode button layout (0-based indices)
+constexpr int kButtonFirstTrack = 0; // buttons 1-5 select a track
+constexpr int kButtonFirstMute  = 8; // buttons 9-13 mute a track
+constexpr int kButtonPlay       = 15; // button 16
+
+// Pots (0-based indices)
+constexpr int kPotBassCutoff = 4; // pot 5
+constexpr int kPotBassRes    = 5; // pot 6
+constexpr int kPotTempo      = 7; // pot 8
+
+constexpr float kMinTempo = 60.f;
+constexpr float kMaxTempo = 200.f;
 
 // LED brightness levels (0-1)
-constexpr float kLedStepOn     = 0.35f;
-constexpr float kLedPlayhead   = 1.f;
+constexpr float kLedFull        = 1.f;
+constexpr float kLedStepOn      = 0.35f;
 constexpr float kLedPlayheadOff = 0.12f; // playhead over an empty step
+constexpr float kLedUnselected  = 0.15f;
 
-Hardware                hw;
-pollen::Sequencer       seq;
-daisysp::AnalogBassDrum kick;
-CpuLoadMeter            cpu_meter;
+Hardware            hw;
+pollen::Sequencer   seq;
+pollen::Voices      voices;
+pollen::PotTakeover takeover[kNumTrackParams];
+CpuLoadMeter        cpu_meter;
 
-volatile bool kick_muted = false;
-volatile bool step_mode  = true;
-float         kick_level = 0.8f;
+volatile bool step_mode      = true;
+volatile int  selected_track = pollen::kTrackKick;
+volatile bool muted[kNumTracks] = {};
 
 inline float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+void SelectTrack(int track)
+{
+    if(track == selected_track)
+        return;
+    selected_track = track;
+    // The track pots now point at a new track: wait for a real turn
+    for(int p = 0; p < kNumTrackParams; p++)
+        takeover[p].Reset(hw.pot[p].Value());
+}
 
 void HandleButtons()
 {
@@ -59,11 +75,16 @@ void HandleButtons()
             continue;
         if(step_mode)
         {
-            seq.ToggleStep(i);
+            seq.ToggleStep(selected_track, i);
         }
-        else if(i == kButtonMute)
+        else if(i >= kButtonFirstTrack && i < kButtonFirstTrack + kNumTracks)
         {
-            kick_muted = !kick_muted;
+            SelectTrack(i - kButtonFirstTrack);
+        }
+        else if(i >= kButtonFirstMute && i < kButtonFirstMute + kNumTracks)
+        {
+            const int t = i - kButtonFirstMute;
+            muted[t]    = !muted[t];
         }
         else if(i == kButtonPlay)
         {
@@ -74,14 +95,15 @@ void HandleButtons()
 
 void ReadPots()
 {
-    seq.SetTempo(
-        Lerp(kMinTempo, kMaxTempo, hw.pot[kPotTempo].Value()));
-    // Tune: 30-90 Hz, exponential so the low end gets more travel
-    const float tune = hw.pot[kPotKickTune].Value();
-    kick.SetFreq(30.f * powf(3.f, tune));
-    kick.SetDecay(Lerp(0.05f, 1.f, hw.pot[kPotKickDecay].Value()));
-    kick.SetTone(hw.pot[kPotKickTone].Value());
-    kick_level = hw.pot[kPotKickLevel].Value();
+    for(int p = 0; p < kNumTrackParams; p++)
+    {
+        const float v = hw.pot[p].Value();
+        if(takeover[p].Process(v))
+            voices.SetParam(selected_track, p, v);
+    }
+    voices.SetBassFilter(hw.pot[kPotBassCutoff].Value(),
+                         hw.pot[kPotBassRes].Value());
+    seq.SetTempo(Lerp(kMinTempo, kMaxTempo, hw.pot[kPotTempo].Value()));
 }
 
 void AudioCallback(AudioHandle::InputBuffer  in,
@@ -97,14 +119,19 @@ void AudioCallback(AudioHandle::InputBuffer  in,
 
     for(size_t i = 0; i < size; i++)
     {
-        bool trig = false;
         if(seq.Tick())
-            trig = !kick_muted && seq.StepOn(seq.CurrentStep());
+        {
+            const int step = seq.CurrentStep();
+            for(int t = 0; t < kNumTracks; t++)
+                if(!muted[t] && seq.StepOn(t, step))
+                    voices.Trigger(t);
+        }
 
-        const float k = kick.Process(trig) * kick_level;
-        // Audio inputs pass straight through, mixed with the kick
-        out[0][i] = in[0][i] + k;
-        out[1][i] = in[1][i] + k;
+        float l, r;
+        voices.Process(&l, &r);
+        // Audio inputs pass straight through, mixed with the voices
+        out[0][i] = in[0][i] + l;
+        out[1][i] = in[1][i] + r;
     }
 
     cpu_meter.OnBlockEnd();
@@ -112,26 +139,34 @@ void AudioCallback(AudioHandle::InputBuffer  in,
 
 void DrawLeds(void *)
 {
-    const int cur = seq.CurrentStep();
+    const int cur   = seq.CurrentStep();
+    const int track = selected_track;
     for(int i = 0; i < static_cast<int>(kNumLeds); i++)
     {
         float b = 0.f;
         if(step_mode)
         {
-            const bool on = seq.StepOn(i);
+            const bool on = seq.StepOn(track, i);
             if(i == cur)
-                b = on ? kLedPlayhead : kLedPlayheadOff;
+                b = on ? kLedFull : kLedPlayheadOff;
             else
                 b = on ? kLedStepOn : 0.f;
         }
-        else
+        else if(i >= kButtonFirstTrack && i < kButtonFirstTrack + kNumTracks)
         {
-            if(i == 0)
-                b = kLedPlayhead; // track 1 (kick) selected
-            else if(i == kButtonMute)
-                b = kick_muted ? kLedPlayhead : 0.f;
-            else if(i == kButtonPlay)
-                b = seq.IsRunning() ? kLedPlayhead : 0.f;
+            const int t = i - kButtonFirstTrack;
+            if(t == track)
+                b = kLedFull;
+            else
+                b = muted[t] ? 0.f : kLedUnselected;
+        }
+        else if(i >= kButtonFirstMute && i < kButtonFirstMute + kNumTracks)
+        {
+            b = muted[i - kButtonFirstMute] ? kLedFull : 0.f;
+        }
+        else if(i == kButtonPlay)
+        {
+            b = seq.IsRunning() ? kLedFull : 0.f;
         }
         hw.SetLed(i, b);
     }
@@ -139,6 +174,19 @@ void DrawLeds(void *)
 
     // Seed LED flashes on each beat while playing
     hw.seed.SetLed(cur >= 0 && (cur % 4) == 0);
+}
+
+void LoadDemoPattern()
+{
+    using namespace pollen;
+    for(int i = 0; i < Sequencer::kNumSteps; i++)
+    {
+        seq.SetStep(kTrackKick, i, i % 4 == 0);
+        seq.SetStep(kTrackSnare, i, i % 8 == 4);
+        seq.SetStep(kTrackHat, i, i % 2 == 0);
+        seq.SetStep(kTrackPerc, i, i == 3 || i == 11 || i == 14);
+        seq.SetStep(kTrackBass, i, i % 4 == 2);
+    }
 }
 
 } // namespace
@@ -151,19 +199,15 @@ int main(void)
     const float sr = hw.seed.AudioSampleRate();
 
     seq.Init(sr);
-    // A four-on-the-floor pattern so there is something to hear at power-up
-    for(int i = 0; i < pollen::Sequencer::kNumSteps; i += 4)
-        seq.SetStep(i, true);
-
-    kick.Init(sr);
-    kick.SetAccent(0.8f);
-    kick.SetAttackFmAmount(0.3f);
-    kick.SetSelfFmAmount(0.3f);
+    LoadDemoPattern();
+    voices.Init(sr);
+    for(int p = 0; p < kNumTrackParams; p++)
+        takeover[p].Reset(hw.pot[p].Value());
 
     cpu_meter.Init(sr, hw.seed.AudioBlockSize());
 
     Logger<LOGGER_EXTERNAL>::StartLog(false);
-    Logger<LOGGER_EXTERNAL>::PrintLine("Pollen milestone 2: kick track");
+    Logger<LOGGER_EXTERNAL>::PrintLine("Pollen milestone 3: five tracks");
 
     hw.StartLowPriorityCallback(DrawLeds, 250);
     hw.seed.StartAudio(AudioCallback);
