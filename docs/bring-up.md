@@ -1,6 +1,7 @@
 # Milestone 1: bring-up
 
-This firmware is the libDaisy Desktop DevKit UI Template, built from this repo.
+The bring-up firmware in `tools/bringup` is the libDaisy Desktop DevKit UI
+Template, built from this repo.
 It checks that the kit, the toolchain and the flashing setup all work before the
 groovebox code goes in.
 
@@ -12,8 +13,8 @@ You need the Daisy toolchain (`arm-none-eabi-gcc`, `make`, `dfu-util`). See the
 ```sh
 git clone --recursive https://github.com/sethbc/pollen
 cd pollen
-make libs   # builds libDaisy and DaisySP, once
-make        # builds build/pollen.bin
+make libs      # builds libDaisy and DaisySP, once
+make bringup   # builds tools/bringup/build/pollen-bringup.bin
 ```
 
 If you cloned without `--recursive`, run
@@ -29,7 +30,8 @@ variant that takes firmware over that port.
    "v6.x (external)" bootloader at [flash.daisy.audio](https://flash.daisy.audio/).
 2. **Flash Pollen.** Connect the kit's USB-C port (above the Seed3). Press
    RESET, then BOOT. The Seed's USR LED blinks quickly, then pulses slowly.
-   Run `make program-dfu`, or upload `build/pollen.bin` at
+   Run `make -C tools/bringup program-dfu`, or upload
+   `tools/bringup/build/pollen-bringup.bin` at
    [flash.daisy.audio](https://flash.daisy.audio/).
 
 You only need step 1 again if you change bootloader variants.

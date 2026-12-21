@@ -8,16 +8,23 @@ submodules under `lib/`.
 
 ## Status
 
-Milestone 1, bring-up: the firmware is the Desktop DevKit UI Template, used to
-check the kit. See [docs/bring-up.md](docs/bring-up.md) to build, flash and test it.
+Milestone 2: one kick track with 16 steps, a tempo pot and play/stop. See
+[docs/controls.md](docs/controls.md) for how to play it.
+
+The hardware test firmware from milestone 1 lives in `tools/bringup`. See
+[docs/bring-up.md](docs/bring-up.md) to build, flash and test the kit with it.
 
 ## Quick start
 
 ```sh
 git clone --recursive https://github.com/sethbc/pollen
 cd pollen
-make libs && make
+make libs && make   # builds build/pollen.bin
+make test           # runs the host unit tests
 ```
+
+Flash `build/pollen.bin` the same way as the bring-up firmware, with
+`make program-dfu` from the repo root.
 
 ## License
 
