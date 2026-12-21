@@ -29,3 +29,16 @@ include $(SYSTEM_FILES_DIR)/Makefile
 libs:
 	$(MAKE) -C $(LIBDAISY_DIR)
 	$(MAKE) -C $(DAISYSP_DIR)
+
+# Host unit tests for the hardware-independent code
+HOST_CXX ?= g++
+.PHONY: test
+test:
+	mkdir -p build/test
+	$(HOST_CXX) -std=c++17 -Wall -Wextra -Werror -o build/test/sequencer_test tests/sequencer_test.cpp
+	./build/test/sequencer_test
+
+# The bring-up firmware from milestone 1 (hardware test program)
+.PHONY: bringup
+bringup:
+	$(MAKE) -C tools/bringup

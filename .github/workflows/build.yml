@@ -18,9 +18,15 @@ jobs:
           sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
       - name: Build libraries
         run: make libs -j4
+      - name: Unit tests
+        run: make test
       - name: Build firmware
         run: make -j4
+      - name: Build bring-up firmware
+        run: make bringup -j4
       - uses: actions/upload-artifact@v4
         with:
           name: pollen-firmware
-          path: build/pollen.bin
+          path: |
+            build/pollen.bin
+            tools/bringup/build/pollen-bringup.bin

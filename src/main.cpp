@@ -1,229 +1,187 @@
-/** Pollen: milestone 1 bring-up firmware
+/** Pollen: 16-step groovebox for the Daisy Seed3 Desktop DevKit
  *
- *  This is the libDaisy Desktop DevKit UI Template, used unchanged apart from
- *  this header, to check that every control, LED and jack on the kit works
- *  before the groovebox code goes in. See docs/bring-up.md for the test steps.
+ *  Milestone 2: one kick track, 16 step buttons with a playhead LED, a tempo
+ *  pot and play/stop.
  *
- *  Derived from libDaisy/examples/devkits/Desktop-DevKit-UI-Template
- *  Copyright (c) 2019 Electrosmith, MIT License (see lib/libDaisy/LICENSE).
+ *  Controls (see docs/controls.md):
+ *  - SW18 up (step mode): buttons 1-16 toggle steps.
+ *  - SW18 center or down (track mode): button 9 mutes the kick,
+ *    button 16 is play/stop.
+ *  - Pots 1-4: kick tune, decay, tone, level. Pot 8: tempo, 60-200 BPM.
  *
- *  What it does:
- *  - initializes the Desktop DevKit hardware
- *  - starts an audio callback that passes audio through, updates the controls
- *    and generates UI events
- *  - starts a low-priority callback to process the UI events and redraw LEDs
- *  - prints every input change over USB serial
- *  - writes a slow ramp to CV out 1 and an inverted ramp to CV out 2
- *  - echoes MIDI note-on messages from MIDI in to MIDI out
+ *  Execution contexts:
+ *  - Audio callback (48 kHz, 48-sample blocks): reads controls, handles
+ *    button presses, runs the sequencer clock, renders the kick.
+ *  - Low-priority callback (250 Hz): draws the LEDs.
+ *  - Main loop: prints CPU load over USB serial once a second.
  */
+#include "daisy.h"
+#include "daisysp.h"
 #include "desktop_devkit.h"
-#include "userinterface.h"
+#include "sequencer.h"
 
 using namespace daisy;
 using namespace daisy::desktop_devkit;
 
-/** Naive hysteresis filter for printing CV input changes
- *
- *  Only update the value if the input has changed by enough to print.
-*/
-struct CvChangeFilter
+namespace
 {
-    float prev_val;
-    bool  changed;
+constexpr int kButtonMute     = 8;  // button 9
+constexpr int kButtonPlay     = 15; // button 16
+constexpr int kPotKickTune    = 0;
+constexpr int kPotKickDecay   = 1;
+constexpr int kPotKickTone    = 2;
+constexpr int kPotKickLevel   = 3;
+constexpr int kPotTempo       = 7;
+constexpr float kMinTempo     = 60.f;
+constexpr float kMaxTempo     = 200.f;
 
-    /** simple constructor  */
-    CvChangeFilter() : prev_val(0.f), changed(false) {}
+// LED brightness levels (0-1)
+constexpr float kLedStepOn     = 0.35f;
+constexpr float kLedPlayhead   = 1.f;
+constexpr float kLedPlayheadOff = 0.12f; // playhead over an empty step
 
-    /** compares the input to the last value output, and updates it if it exceeds a threshold of 0.1 */
-    inline float Process(const float in)
+Hardware                hw;
+pollen::Sequencer       seq;
+daisysp::AnalogBassDrum kick;
+CpuLoadMeter            cpu_meter;
+
+volatile bool kick_muted = false;
+volatile bool step_mode  = true;
+float         kick_level = 0.8f;
+
+inline float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+void HandleButtons()
+{
+    for(int i = 0; i < static_cast<int>(kNumButtons); i++)
     {
-        changed = false;
-        if(std::abs(in - prev_val) > 0.01f)
+        if(!hw.button[i].RisingEdge())
+            continue;
+        if(step_mode)
         {
-            prev_val = in;
-            changed  = true;
+            seq.ToggleStep(i);
         }
-        return prev_val;
+        else if(i == kButtonMute)
+        {
+            kick_muted = !kick_muted;
+        }
+        else if(i == kButtonPlay)
+        {
+            seq.TogglePlay();
+        }
     }
+}
 
-    /** returns true the value changed last time `Process` was called */
-    inline bool Changed() const { return changed; }
-};
-
-/** Global Hardware object */
-Hardware hw;
-
-/** Global UI object */
-Ui ui;
-
-/** FIFO of strings that we can use to move messages from the Audio callback
- * to be printed in the main while() loop.
- */
-FIFO<FixedCapStr<32>, 16> msg_fifo;
-
-/** state of 3-way toggle for output when changed */
-int prev_toggle_pos = 0;
-
-/** Simple filters for CV inputs to only output values when they have changed */
-CvChangeFilter cv_change_filt[2];
+void ReadPots()
+{
+    seq.SetTempo(
+        Lerp(kMinTempo, kMaxTempo, hw.pot[kPotTempo].Value()));
+    // Tune: 30-90 Hz, exponential so the low end gets more travel
+    const float tune = hw.pot[kPotKickTune].Value();
+    kick.SetFreq(30.f * powf(3.f, tune));
+    kick.SetDecay(Lerp(0.05f, 1.f, hw.pot[kPotKickDecay].Value()));
+    kick.SetTone(hw.pot[kPotKickTone].Value());
+    kick_level = hw.pot[kPotKickLevel].Value();
+}
 
 void AudioCallback(AudioHandle::InputBuffer  in,
                    AudioHandle::OutputBuffer out,
                    size_t                    size)
 {
+    cpu_meter.OnBlockStart();
+
     hw.UpdateAllControls();
-    ui.GenerateEvents();
+    step_mode = hw.tog_sw18.Read() == Switch3::POS_UP;
+    HandleButtons();
+    ReadPots();
 
-    // Here we'll send some strings based on events not covered in the UI.
-    //
-    // Certain things (e.g. gate inputs, CV inputs, etc.) often make more sense to
-    // handle within the audio callback so that there is a new value once per callback,
-    // syncronized with the block of audio it was read in.
-    //
-    // A few of these (e.g. toggles) could be handled in the UI pages.
-
-    // Gate Inputs
-    if(hw.gate_in[0].Trig())
-        msg_fifo.PushBack("Gate In 1: Trig!");
-    if(hw.gate_in[1].Trig())
-        msg_fifo.PushBack("Gate In 2: Trig!");
-
-    // Input detection changes
-    if(hw.sd_detect.FallingEdge())
-        msg_fifo.PushBack("SD card removed");
-    else if(hw.sd_detect.RisingEdge())
-        msg_fifo.PushBack("SD card inserted");
-
-    if(hw.left_detect.FallingEdge())
-        msg_fifo.PushBack("Left input removed");
-    else if(hw.left_detect.RisingEdge())
-        msg_fifo.PushBack("Left input inserted");
-
-    if(hw.right_detect.FallingEdge())
-        msg_fifo.PushBack("Right input removed");
-    else if(hw.right_detect.RisingEdge())
-        msg_fifo.PushBack("Right input inserted");
-
-    // 2-way Toggle
-    if(hw.tog_sw17.FallingEdge())
-        msg_fifo.PushBack("SW17: Down");
-    else if(hw.tog_sw17.RisingEdge())
-        msg_fifo.PushBack("SW17: Up");
-
-    // 3-way Toggle
-    auto new_tog_pos = hw.tog_sw18.Read();
-    if(prev_toggle_pos != new_tog_pos)
-    {
-        switch(new_tog_pos)
-        {
-            case Switch3::POS_CENTER: msg_fifo.PushBack("SW18: Center"); break;
-            case Switch3::POS_UP: msg_fifo.PushBack("SW18: Up"); break;
-            case Switch3::POS_DOWN: msg_fifo.PushBack("SW18: Down"); break;
-            default: break;
-        }
-        prev_toggle_pos = new_tog_pos;
-    }
-
-    // CV Inputs
-    auto cv1 = cv_change_filt[0].Process(hw.cv[0].Value());
-    if(cv_change_filt[0].Changed())
-    {
-        FixedCapStr<32> msg("CV1: ");
-        msg.AppendFloat(cv1);
-        msg_fifo.PushBack(msg);
-    }
-    auto cv2 = cv_change_filt[1].Process(hw.cv[1].Value());
-    if(cv_change_filt[1].Changed())
-    {
-        FixedCapStr<32> msg("CV2: ");
-        msg.AppendFloat(cv2);
-        msg_fifo.PushBack(msg);
-    }
-
-    // Audio pass through
     for(size_t i = 0; i < size; i++)
     {
-        out[0][i] = in[0][i];
-        out[1][i] = in[1][i];
+        bool trig = false;
+        if(seq.Tick())
+            trig = !kick_muted && seq.StepOn(seq.CurrentStep());
+
+        const float k = kick.Process(trig) * kick_level;
+        // Audio inputs pass straight through, mixed with the kick
+        out[0][i] = in[0][i] + k;
+        out[1][i] = in[1][i] + k;
     }
+
+    cpu_meter.OnBlockEnd();
 }
 
-
-/** This callback happens every 4ms (250Hz) and can be interrupted by
- * everything except for the SysTick interrupt.
- * The frequency of this callback is set in the `Hardware::StartLowPriorityCallback`
- * parameters.
- *
- * Handling the UI events here means that anything we do in the main while()
- * loop that may take an indeterminate time (file system I/O, QSPI Saving, etc.)
- * won't cause the UI to stall during those processes
-*/
-void LowPriorityCallback(void *data)
+void DrawLeds(void *)
 {
-    // Handles events, and redraws the current UI pages
-    ui.DoEvents();
+    const int cur = seq.CurrentStep();
+    for(int i = 0; i < static_cast<int>(kNumLeds); i++)
+    {
+        float b = 0.f;
+        if(step_mode)
+        {
+            const bool on = seq.StepOn(i);
+            if(i == cur)
+                b = on ? kLedPlayhead : kLedPlayheadOff;
+            else
+                b = on ? kLedStepOn : 0.f;
+        }
+        else
+        {
+            if(i == 0)
+                b = kLedPlayhead; // track 1 (kick) selected
+            else if(i == kButtonMute)
+                b = kick_muted ? kLedPlayhead : 0.f;
+            else if(i == kButtonPlay)
+                b = seq.IsRunning() ? kLedPlayhead : 0.f;
+        }
+        hw.SetLed(i, b);
+    }
+    hw.UpdateLeds();
+
+    // Seed LED flashes on each beat while playing
+    hw.seed.SetLed(cur >= 0 && (cur % 4) == 0);
 }
+
+} // namespace
 
 int main(void)
 {
     hw.Init();
-    System::Delay(50);
-    Logger<LOGGER_EXTERNAL>::StartLog(false);
-    ui.Init(&hw);
+    hw.seed.SetAudioSampleRate(SaiHandle::Config::SampleRate::SAI_48KHZ);
+    hw.seed.SetAudioBlockSize(48);
+    const float sr = hw.seed.AudioSampleRate();
 
-    hw.StartLowPriorityCallback(LowPriorityCallback, 250);
+    seq.Init(sr);
+    // A four-on-the-floor pattern so there is something to hear at power-up
+    for(int i = 0; i < pollen::Sequencer::kNumSteps; i += 4)
+        seq.SetStep(i, true);
+
+    kick.Init(sr);
+    kick.SetAccent(0.8f);
+    kick.SetAttackFmAmount(0.3f);
+    kick.SetSelfFmAmount(0.3f);
+
+    cpu_meter.Init(sr, hw.seed.AudioBlockSize());
+
+    Logger<LOGGER_EXTERNAL>::StartLog(false);
+    Logger<LOGGER_EXTERNAL>::PrintLine("Pollen milestone 2: kick track");
+
+    hw.StartLowPriorityCallback(DrawLeds, 250);
     hw.seed.StartAudio(AudioCallback);
 
-    auto     last_dac_write = System::GetNow();
-    uint16_t dac_value      = 0;
-
+    uint32_t last_print = System::GetNow();
     while(true)
     {
-        auto now = System::GetNow();
-
-        /** Handle MIDI events */
-        while(hw.midi.HasEvents())
+        const uint32_t now = System::GetNow();
+        if(now - last_print >= 1000)
         {
-            auto msg = hw.midi.PopEvent();
-            switch(msg.type)
-            {
-                case NoteOn:
-                    // Echo note on messages to the MIDI out
-                    {
-                        uint8_t bytes[3] = {0x90, 0x00, 0x00};
-                        bytes[1]         = msg.data[0];
-                        bytes[2]         = msg.data[1];
-                        hw.midi.SendMessage(bytes, 3);
-                    }
-                    break;
-                default: break;
-            }
+            last_print = now;
+            Logger<LOGGER_EXTERNAL>::PrintLine(
+                "CPU avg " FLT_FMT(1) "%%  max " FLT_FMT(1) "%%  tempo "
+                FLT_FMT(1),
+                FLT_VAR(1, cpu_meter.GetAvgCpuLoad() * 100.f),
+                FLT_VAR(1, cpu_meter.GetMaxCpuLoad() * 100.f),
+                FLT_VAR(1, seq.Tempo()));
         }
-
-        /** Write a ramp (cv out 1) and saw (cv out 2) waveform to the DAC outputs
-         * Approx. 2.5s period for waveform (0.005s * (4096 / 8)) = 2.56s
-         */
-        if(now - last_dac_write > 5)
-        {
-            dac_value += 8;
-            if(dac_value > 4095)
-            {
-                dac_value = 0;
-            }
-            hw.SetDacOut(DacHandle::Channel::ONE, dac_value);
-            hw.SetDacOut(DacHandle::Channel::TWO, 4095 - dac_value);
-            last_dac_write = now;
-        }
-
-        /** Print messages from the audio callback */
-        while(!msg_fifo.IsEmpty())
-        {
-            auto msg = msg_fifo.PopFront();
-            Logger<LOGGER_EXTERNAL>::PrintLine(msg.Cstr());
-        }
-
-        System::Delay(1);
+        System::Delay(10);
     }
-
-    return 0;
 }
