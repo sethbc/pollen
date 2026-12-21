@@ -8,9 +8,10 @@ submodules under `lib/`.
 
 ## Status
 
-Milestone 5: five tracks (kick, snare, hi-hat, percussion, bass) with swing,
-accents and bass notes per step, synced by MIDI clock or gate, with the bass
-line on MIDI and CV/gate out. See [docs/sync.md](docs/sync.md) and
+Milestone 6, the end of the v1 plan: five tracks (kick, snare, hi-hat,
+percussion, bass) with swing, accents and bass notes per step, 16 pattern
+slots on the SD card, sync by MIDI clock or gate, and the bass line on MIDI
+and CV/gate out. See [docs/sync.md](docs/sync.md) and
 [docs/controls.md](docs/controls.md) for how to play it.
 
 The hardware test firmware from milestone 1 lives in `tools/bringup`. See

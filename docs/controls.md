@@ -1,4 +1,4 @@
-# Controls (milestone 5)
+# Controls (milestone 6)
 
 Pollen has five tracks: kick, snare, hi-hat, percussion and bass. At power-up
 a demo pattern is loaded and the sequencer is stopped.
@@ -8,7 +8,8 @@ a demo pattern is loaded and the sequencer is stopped.
 | SW18 | Mode | Buttons |
 | --- | --- | --- |
 | Up | **Step mode** | Buttons 1-16 edit the selected track's steps (see below) |
-| Center or down | **Track mode** | 1-5 select a track, 9-13 mute a track, 16 is play/stop |
+| Center | **Track mode** | 1-5 select a track, 9-13 mute a track, 16 is play/stop |
+| Down | **Pattern mode** | 1-16 are pattern slots on the SD card (see below) |
 
 ## Editing steps
 
@@ -20,6 +21,21 @@ In step mode a step changes when you release its button.
 - **Bass notes:** on the bass track, hold a step and turn pot 1 to set its
   note, from the root up two octaves. The step turns on and isn't toggled
   when you let go. Pot 1 goes back to the bass root once you turn it again.
+
+## Pattern slots
+
+In pattern mode (SW18 down) each button is a slot. A slot holds every
+track's steps (on, accent, bass note) and each track's sound (pots 1-4).
+
+- **Load:** tap a slot. The pattern changes at the next audio block, and
+  playback keeps going.
+- **Save:** hold a slot. After a moment its LED blinks; keep holding for a
+  second and the playing pattern is saved there.
+- **LEDs:** the current slot is bright, saved slots are dim, and empty slots
+  are off. All LEDs blinking means the SD card could not be read or written.
+
+Slots are files named `POLLEN01.PAT` to `POLLEN16.PAT` in the root of a
+FAT-formatted card. Saving or loading can briefly delay MIDI clock out.
 
 ## Pots
 
@@ -54,6 +70,7 @@ For MIDI, gate and CV jacks, see [sync.md](sync.md).
 - **Track mode:** LEDs 1-5 show the tracks, with the selected one bright and
   muted ones off. LEDs 9-13 are lit for muted tracks. LED 16 is lit while
   playing.
+- **Pattern mode:** see Pattern slots above.
 - **Seed LED:** flashes on each beat while playing.
 
 ## Serial monitor
@@ -74,5 +91,6 @@ on the kit:
 - That "up" on SW18 is the position the driver reports as `POS_UP`, and that
   "up" on SW17 reads as pressed.
 - That button N lines up with LED N.
+- That the SD card works at the standard 25 MHz speed.
 - CPU load with all five voices. If peak load is over about 70%, tell me and
   I'll trim the bass filter.

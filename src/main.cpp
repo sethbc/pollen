@@ -1,19 +1,22 @@
 /** Pollen: 16-step groovebox for the Daisy Seed3 Desktop DevKit
  *
- *  Milestone 5: sync. MIDI clock and start/stop in and out, the bass line on
- *  MIDI out, gate clock and reset in, the bass on CV/gate out, and CV in for
- *  bass cutoff and transpose. See docs/controls.md and docs/sync.md.
+ *  Milestone 6: 16 pattern slots on the SD card. Together with the earlier
+ *  milestones: five tracks, swing, accents, bass notes, MIDI and gate sync,
+ *  and CV/gate bass out. See docs/controls.md and docs/sync.md.
  *
  *  Execution contexts:
  *  - Audio callback (48 kHz, 48-sample blocks): reads controls, handles
  *    button presses, runs the sequencer clock, renders the voices.
  *  - Low-priority callback (250 Hz): draws the LEDs.
  *  - MIDI receive interrupt: counts realtime messages (clock, start, stop).
- *  - Main loop: sends queued MIDI out messages, prints status once a second.
+ *  - Main loop: sends queued MIDI out messages, saves and loads patterns on
+ *    the SD card, prints status once a second.
  */
 #include "daisy.h"
 #include "daisysp.h"
 #include "desktop_devkit.h"
+#include "fatfs.h"
+#include "pattern_file.h"
 #include "pot_takeover.h"
 #include "sequencer.h"
 #include "spsc_queue.h"
@@ -52,6 +55,11 @@ constexpr uint32_t kGateClockTimeout = 2000; // ms without gate = not synced
 constexpr float kDacMaxVolts  = 5.f;
 constexpr int   kCvLowestNote = 24; // C1 = 0 V, then 1 V per octave
 
+// Patterns
+constexpr int      kNumSlots    = 16;
+constexpr uint32_t kSaveHoldMs  = 1000; // hold a slot this long to save
+constexpr uint32_t kFlashMs     = 400;  // LED flash after a save or error
+
 constexpr float kMinTempo = 60.f;
 constexpr float kMaxTempo = 200.f;
 
@@ -61,6 +69,7 @@ constexpr float kLedStepOn      = 0.3f;
 constexpr float kLedStepAccent  = 0.6f;
 constexpr float kLedPlayheadOff = 0.12f; // playhead over an empty step
 constexpr float kLedUnselected  = 0.15f;
+constexpr float kLedSlotSaved   = 0.25f;
 
 Hardware            hw;
 pollen::Sequencer   seq;
@@ -100,11 +109,38 @@ uint32_t step_period       = 6000; // samples between the last two steps
 uint32_t samples_since_step = 0;
 bool     was_running        = false;
 
+// Pattern slots. The audio callback asks for a save or load; the main loop
+// does the SD card work and hands a loaded pattern back to the audio
+// callback, which applies it between blocks.
+SdmmcHandler          sdmmc;
+FatFSInterface        fsi;
+FIL                   pattern_fil;
+bool                  sd_mounted = false;
+uint8_t               pattern_buf[pollen::PatternFile::kSize];
+pollen::PatternData   load_staging;
+volatile int          save_request   = -1;
+volatile int          load_request   = -1;
+volatile bool         load_ready     = false;
+volatile int          loaded_slot    = -1;
+volatile int          current_slot   = -1;
+volatile uint16_t     slot_saved     = 0; // bit per slot with a file on SD
+volatile uint32_t     flash_until    = 0;
+volatile bool         flash_is_error = false;
+int                   pattern_held   = -1;
+bool                  pattern_saved  = false;
+
 int                 held_step   = -1;
 bool                held_edited = false;
 pollen::PotTakeover note_takeover;
 
-volatile bool step_mode      = true;
+enum class Mode
+{
+    kStep,    // SW18 up
+    kTrack,   // SW18 center
+    kPattern, // SW18 down
+};
+
+volatile Mode mode           = Mode::kStep;
 volatile int  selected_track = pollen::kTrackKick;
 volatile bool muted[kNumTracks] = {};
 
@@ -281,14 +317,68 @@ void HandleStepButtons()
     }
 }
 
+void HandlePatternButtons()
+{
+    for(int i = 0; i < kNumSlots; i++)
+    {
+        const DigitalControl &b = hw.button[i];
+        if(b.RisingEdge())
+        {
+            pattern_held  = i;
+            pattern_saved = false;
+        }
+        if(i != pattern_held)
+            continue;
+        if(b.Pressed() && !pattern_saved && b.TimeHeldMs() >= kSaveHoldMs)
+        {
+            save_request  = i; // a long hold saves
+            pattern_saved = true;
+        }
+        else if(b.FallingEdge())
+        {
+            if(!pattern_saved)
+                load_request = i; // a short press loads
+            pattern_held = -1;
+        }
+    }
+}
+
+/** Applies a pattern the main loop has loaded. Runs in the audio callback,
+ *  so the pattern never changes halfway through a block.
+ */
+void ApplyLoadedPattern()
+{
+    if(!load_ready)
+        return;
+    for(int t = 0; t < kNumTracks; t++)
+    {
+        for(int s = 0; s < pollen::Sequencer::kNumSteps; s++)
+            seq.At(t, s) = load_staging.steps[t][s];
+        for(int k = 0; k < kNumTrackParams; k++)
+            voices.SetParam(t, k, load_staging.params[t][k]);
+    }
+    // The pots no longer match the loaded sounds: wait for a real turn
+    for(int p = 0; p < kNumTrackParams; p++)
+        takeover[p].Reset(hw.pot[p].Value());
+    current_slot = loaded_slot;
+    load_ready   = false;
+}
+
 void HandleButtons()
 {
-    if(step_mode)
+    if(mode == Mode::kStep)
     {
+        pattern_held = -1;
         HandleStepButtons();
         return;
     }
     held_step = -1;
+    if(mode == Mode::kPattern)
+    {
+        HandlePatternButtons();
+        return;
+    }
+    pattern_held = -1;
     for(int i = 0; i < static_cast<int>(kNumButtons); i++)
     {
         if(!hw.button[i].RisingEdge())
@@ -338,7 +428,13 @@ void AudioCallback(AudioHandle::InputBuffer  in,
     cpu_meter.OnBlockStart();
 
     hw.UpdateAllControls();
-    step_mode = hw.tog_sw18.Read() == Switch3::POS_UP;
+    switch(hw.tog_sw18.Read())
+    {
+        case Switch3::POS_UP: mode = Mode::kStep; break;
+        case Switch3::POS_DOWN: mode = Mode::kPattern; break;
+        default: mode = Mode::kTrack; break;
+    }
+    ApplyLoadedPattern();
     HandleButtons();
     ReadPots();
     HandleSync();
@@ -383,12 +479,26 @@ void AudioCallback(AudioHandle::InputBuffer  in,
 
 void DrawLeds(void *)
 {
-    const int cur   = seq.CurrentStep();
-    const int track = selected_track;
+    const int      cur   = seq.CurrentStep();
+    const int      track = selected_track;
+    const uint32_t now   = System::GetNow();
+    const bool     flashing = now < flash_until;
+    const bool     blink    = (now / 100) % 2 == 0;
     for(int i = 0; i < static_cast<int>(kNumLeds); i++)
     {
         float b = 0.f;
-        if(step_mode)
+        if(mode == Mode::kPattern)
+        {
+            if(flashing && flash_is_error)
+                b = blink ? kLedFull : 0.f; // SD card problem: all blink
+            else if(i == current_slot)
+                b = (flashing && !blink) ? 0.f : kLedFull;
+            else if(i == pattern_held && hw.button[i].TimeHeldMs() > 300)
+                b = blink ? kLedFull : 0.f; // keep holding to save
+            else if(slot_saved & (1u << i))
+                b = kLedSlotSaved;
+        }
+        else if(mode == Mode::kStep)
         {
             const bool on = seq.StepOn(track, i);
             if(i == cur)
@@ -398,7 +508,7 @@ void DrawLeds(void *)
         }
         else if(i >= kButtonFirstTrack && i < kButtonFirstTrack + kNumTracks)
         {
-            const int t = i - kButtonFirstTrack;
+            const int t = i - kButtonFirstTrack; // track mode from here on
             if(t == track)
                 b = kLedFull;
             else
@@ -437,6 +547,123 @@ void LoadDemoPattern()
     seq.SetNote(kTrackBass, 14, 12);
 }
 
+void Flash(bool error)
+{
+    flash_is_error = error;
+    flash_until    = System::GetNow() + kFlashMs;
+}
+
+bool MountSd()
+{
+    if(!sd_mounted)
+        sd_mounted = f_mount(&fsi.GetSDFileSystem(), fsi.GetSDPath(), 1)
+                     == FR_OK;
+    return sd_mounted;
+}
+
+void ScanSlots()
+{
+    uint16_t saved = 0;
+    if(MountSd())
+    {
+        char    name[13];
+        FILINFO info;
+        for(int i = 0; i < kNumSlots; i++)
+        {
+            pollen::PatternFile::SlotFileName(i, name, sizeof(name));
+            if(f_stat(name, &info) == FR_OK)
+                saved |= 1u << i;
+        }
+    }
+    slot_saved = saved;
+}
+
+/** Saves the playing pattern to a slot. Runs in the main loop. */
+bool SavePattern(int slot)
+{
+    pollen::PatternData p;
+    for(int t = 0; t < kNumTracks; t++)
+    {
+        for(int s = 0; s < pollen::Sequencer::kNumSteps; s++)
+            p.steps[t][s] = seq.At(t, s);
+        for(int k = 0; k < kNumTrackParams; k++)
+            p.params[t][k] = voices.Param(t, k);
+    }
+    const size_t len
+        = pollen::PatternFile::Encode(p, pattern_buf, sizeof(pattern_buf));
+
+    char name[13];
+    pollen::PatternFile::SlotFileName(slot, name, sizeof(name));
+    if(!MountSd()
+       || f_open(&pattern_fil, name, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+    {
+        sd_mounted = false; // card may have been swapped: remount next time
+        return false;
+    }
+    UINT       written = 0;
+    const bool ok = f_write(&pattern_fil, pattern_buf, len, &written) == FR_OK
+                    && written == len;
+    return (f_close(&pattern_fil) == FR_OK) && ok;
+}
+
+/** Reads a slot into load_staging. Runs in the main loop. */
+bool LoadPattern(int slot)
+{
+    char name[13];
+    pollen::PatternFile::SlotFileName(slot, name, sizeof(name));
+    if(!MountSd() || f_open(&pattern_fil, name, FA_READ) != FR_OK)
+    {
+        sd_mounted = false;
+        return false;
+    }
+    UINT read = 0;
+    const bool ok
+        = f_read(&pattern_fil, pattern_buf, sizeof(pattern_buf), &read) == FR_OK;
+    f_close(&pattern_fil);
+    return ok
+           && pollen::PatternFile::Decode(pattern_buf, read, &load_staging);
+}
+
+void HandlePatternRequests()
+{
+    using Log = Logger<LOGGER_EXTERNAL>;
+    const int save = save_request;
+    if(save >= 0)
+    {
+        save_request = -1;
+        if(SavePattern(save))
+        {
+            slot_saved   = slot_saved | (1u << save);
+            current_slot = save;
+            Flash(false);
+            Log::PrintLine("Saved pattern %d", save + 1);
+        }
+        else
+        {
+            Flash(true);
+            Log::PrintLine("Could not save pattern %d: check the SD card",
+                           save + 1);
+        }
+    }
+    const int load = load_request;
+    if(load >= 0 && !load_ready)
+    {
+        load_request = -1;
+        if(LoadPattern(load))
+        {
+            loaded_slot = load;
+            load_ready  = true; // the audio callback applies it
+            Log::PrintLine("Loaded pattern %d", load + 1);
+        }
+        else
+        {
+            Flash(true);
+            Log::PrintLine("Could not load pattern %d: empty slot or SD error",
+                           load + 1);
+        }
+    }
+}
+
 } // namespace
 
 int main(void)
@@ -457,7 +684,17 @@ int main(void)
     cpu_meter.Init(sr, hw.seed.AudioBlockSize());
 
     Logger<LOGGER_EXTERNAL>::StartLog(false);
-    Logger<LOGGER_EXTERNAL>::PrintLine("Pollen milestone 5: sync");
+    Logger<LOGGER_EXTERNAL>::PrintLine("Pollen milestone 6: pattern slots");
+
+    // SD card for pattern slots
+    SdmmcHandler::Config sd_cfg;
+    sd_cfg.Defaults();
+    sd_cfg.speed = SdmmcHandler::Speed::STANDARD;
+    sdmmc.Init(sd_cfg);
+    FatFSInterface::Config fsi_cfg;
+    fsi_cfg.media = FatFSInterface::Config::MEDIA_SD;
+    fsi.Init(fsi_cfg);
+    ScanSlots();
 
     hw.SetDacOut(DacHandle::Channel::ONE, 0);
     hw.SetDacOut(DacHandle::Channel::TWO, 0);
@@ -481,6 +718,8 @@ int main(void)
         while(hw.midi.HasEvents())
             hw.midi.PopEvent();
         hw.midi.Listen();
+
+        HandlePatternRequests();
 
         const uint32_t now = System::GetNow();
         if(now - last_print >= 1000)

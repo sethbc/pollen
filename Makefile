@@ -33,7 +33,7 @@ libs:
 # Host unit tests for the hardware-independent code
 HOST_CXX ?= g++
 .PHONY: test
-HOST_TESTS = sequencer_test pot_takeover_test spsc_queue_test
+HOST_TESTS = sequencer_test pot_takeover_test spsc_queue_test pattern_file_test
 test:
 	mkdir -p build/test
 	set -e; for t in $(HOST_TESTS); do \
